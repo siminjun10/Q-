@@ -1,0 +1,1330 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CPU vs GPU 행렬 곱셈 성능 및 데이터 이동 시간 시뮬레이션 (Q-링크 포럼 탐구 자료 ② 시각화)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+KR:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Noto Sans KR"', 'Inter', 'sans-serif'],
+            mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      font-family: 'Noto Sans KR', 'Inter', sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+      overflow-x: hidden;
+    }
+    .card-shadow {
+      box-shadow: 0 4px 20px -2px rgba(15, 23, 42, 0.06), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
+    }
+    .race-bar-transition {
+      transition: width 0.04s linear;
+    }
+    .svg-chart text {
+      font-family: 'Noto Sans KR', 'Inter', sans-serif;
+      user-select: none;
+    }
+    @keyframes pulseGlow {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.65; }
+    }
+    .animate-pulse-subtle {
+      animation: pulseGlow 1.8s infinite ease-in-out;
+    }
+  </style>
+</head>
+<body class="antialiased selection:bg-indigo-100 selection:text-indigo-900">
+
+  <!-- 상단 헤더 -->
+  <header class="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white border-b border-slate-800">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-7 sm:py-9">
+      <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div>
+          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-200 text-xs sm:text-sm font-medium mb-3">
+            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+            Q-링크 포럼 탐구 과제물 · 자료 ② 인터랙티브 시각화
+          </div>
+          <h1 class="text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight leading-snug">
+            CPU vs GPU 행렬 곱셈 성능 및 데이터 이동 시간 시뮬레이션
+          </h1>
+          <p class="mt-2 text-slate-300 text-sm sm:text-base max-w-3xl leading-relaxed">
+            행렬 크기(<span class="font-mono text-indigo-300">N×N</span>)에 따라 <strong class="text-white">‘데이터 이동 시간 포함 여부’</strong>라는 측정 기준이 두 장치의 성능 우위와 속도 역전 구간을 어떻게 뒤바꾸는지 직접 실험하고 검증합니다.
+          </p>
+        </div>
+        <div class="bg-white/10 backdrop-blur-sm border border-white/15 rounded-2xl p-4 text-xs sm:text-sm text-slate-200 shrink-0">
+          <div class="font-semibold text-white mb-1.5 flex items-center gap-1.5">
+            <svg class="w-4 h-4 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z"/></svg>
+            검증된 원자료 실험 조건
+          </div>
+          <ul class="space-y-1 text-slate-300">
+            <li>• 연산: 정사각행렬 곱셈 (<span class="font-mono text-cyan-300">A @ B</span>, <span class="font-mono">float32</span>)</li>
+            <li>• CPU: Google Colab CPU (1개 연산 스레드)</li>
+            <li>• GPU: NVIDIA Tesla T4 (외장 GPU)</li>
+            <li>• 측정: 3회 예열 후 7회 실행 중앙값 (<span class="font-mono">ms</span>)</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8">
+
+    <!-- 섹션 1: 실시간 실행 시간 & 데이터 이동 레이스 시뮬레이터 -->
+    <section class="bg-white rounded-3xl border border-slate-200/80 card-shadow overflow-hidden">
+      <div class="p-5 sm:p-7 border-b border-slate-100 bg-slate-50/70">
+        <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div>
+            <span class="text-xs font-bold uppercase tracking-wider text-indigo-600">Interactive Race Simulator</span>
+            <h2 class="text-xl sm:text-2xl font-bold text-slate-900 mt-0.5">
+              1. 실시간 실행 시간 & 데이터 이동 레이스 시뮬레이터
+            </h2>
+            <p class="text-sm text-slate-600 mt-1">
+              행렬 크기와 측정 기준을 선택한 뒤 <strong>[시뮬레이션 시작]</strong>을 눌러 두 장치의 실제 소요 시간 비율을 비교해 보세요.
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="btnRunRace" class="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white font-bold text-sm shadow-sm transition cursor-pointer">
+              <svg id="playIcon" class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path d="M6.3 2.841A1.5 1.5 0 004 4.11V15.89a1.5 1.5 0 002.3 1.269l9.344-5.89a1.5 1.5 0 000-2.538L6.3 2.84z"/></svg>
+              <span id="btnRunText">시뮬레이션 시작</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 컨트롤 패널 -->
+        <div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <!-- 행렬 크기 선택 -->
+          <div class="lg:col-span-5 bg-white p-4 rounded-2xl border border-slate-200">
+            <label class="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-2.5">
+              Step 1. 정사각행렬 크기 (<span class="font-mono">N × N</span>) 선택
+            </label>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2" id="sizeButtons">
+              <button data-size="64" class="size-btn p-2.5 rounded-xl border text-center transition cursor-pointer font-semibold text-sm">
+                <div class="font-mono font-bold">64×64</div>
+                <div class="text-[11px] opacity-80 mt-0.5">소규모</div>
+              </button>
+              <button data-size="256" class="size-btn p-2.5 rounded-xl border text-center transition cursor-pointer font-semibold text-sm">
+                <div class="font-mono font-bold">256×256</div>
+                <div class="text-[11px] opacity-80 mt-0.5">★ 역전 경계</div>
+              </button>
+              <button data-size="1024" class="size-btn p-2.5 rounded-xl border text-center transition cursor-pointer font-semibold text-sm">
+                <div class="font-mono font-bold">1024×1024</div>
+                <div class="text-[11px] opacity-80 mt-0.5">중·대규모</div>
+              </button>
+              <button data-size="2048" class="size-btn p-2.5 rounded-xl border text-center transition cursor-pointer font-semibold text-sm">
+                <div class="font-mono font-bold">2048×2048</div>
+                <div class="text-[11px] opacity-80 mt-0.5">초대규모</div>
+              </button>
+            </div>
+          </div>
+
+          <!-- 측정 기준 토글 -->
+          <div class="lg:col-span-5 bg-white p-4 rounded-2xl border border-slate-200">
+            <label class="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-2.5">
+              Step 2. 측정 기준 선택 (핵심 변인)
+            </label>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2" id="modeButtons">
+              <button data-mode="compute" class="mode-btn p-2.5 rounded-xl border text-left transition cursor-pointer">
+                <div class="text-xs sm:text-sm font-bold flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+                  ① 순수 연산만 비교
+                </div>
+                <div class="text-[11px] opacity-80 mt-0.5 font-mono">GPU compute (이동 제외)</div>
+              </button>
+              <button data-mode="transfer" class="mode-btn p-2.5 rounded-xl border text-left transition cursor-pointer">
+                <div class="text-xs sm:text-sm font-bold flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full bg-amber-500"></span>
+                  ② 데이터 이동·할당 포함
+                </div>
+                <div class="text-[11px] opacity-80 mt-0.5 font-mono">GPU + transfers (왕복)</div>
+              </button>
+            </div>
+          </div>
+
+          <!-- 재생 속도 조절 -->
+          <div class="lg:col-span-2 bg-white p-4 rounded-2xl border border-slate-200 flex flex-col justify-between">
+            <label class="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-2">
+              시각화 재생 속도
+            </label>
+            <div class="grid grid-cols-3 gap-1.5" id="speedButtons">
+              <button data-speed="0.6" class="speed-btn py-2 px-1 rounded-lg border text-xs font-bold cursor-pointer">느리게</button>
+              <button data-speed="1" class="speed-btn py-2 px-1 rounded-lg border text-xs font-bold cursor-pointer">보통</button>
+              <button data-speed="1.8" class="speed-btn py-2 px-1 rounded-lg border text-xs font-bold cursor-pointer">빠르게</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 레이스 트랙 본문 -->
+      <div class="p-5 sm:p-7 space-y-6">
+        <!-- 트랙 시각화 영역 -->
+        <div class="space-y-5 bg-slate-900 text-white p-5 sm:p-6 rounded-2xl border border-slate-800">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
+            <div class="flex items-center gap-2 text-sm font-semibold">
+              <span class="px-2.5 py-1 rounded-lg bg-indigo-500/20 text-indigo-300 font-mono" id="raceHeaderBadge">256 × 256 (FP32)</span>
+              <span id="raceModeSubtitle" class="text-slate-300">측정 기준: ② 데이터 이동·할당 포함 (GPU + transfers)</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-3 text-xs text-slate-400">
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-sm bg-blue-500 inline-block"></span>CPU 연산</span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-sm bg-amber-400 inline-block"></span>데이터 이동·할당 오버헤드</span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-sm bg-emerald-400 inline-block"></span>GPU 순수 연산</span>
+            </div>
+          </div>
+
+          <!-- Track A: CPU -->
+          <div class="space-y-2">
+            <div class="flex items-center justify-between text-sm">
+              <div class="flex items-center gap-2">
+                <span class="px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 font-bold text-xs">TRACK A</span>
+                <span class="font-bold text-white">CPU (1개 연산 스레드)</span>
+                <span id="cpuWinnerTag" class="hidden px-2.5 py-0.5 rounded-full bg-blue-500 text-white text-xs font-extrabold">🏆 승자 (더 빠름)</span>
+              </div>
+              <div class="font-mono text-sm sm:text-base font-bold text-blue-300">
+                <span id="cpuLiveTime">0.000</span> <span class="text-xs font-normal text-slate-400">/ <span id="cpuTargetTime">0.295</span> ms</span>
+              </div>
+            </div>
+            <div class="w-full h-11 bg-slate-800/90 rounded-xl p-1.5 border border-slate-700/80 relative overflow-hidden">
+              <div id="cpuBar" class="h-full rounded-lg bg-gradient-to-r from-blue-600 to-blue-400 flex items-center justify-end pr-3 text-xs font-bold text-white shadow-sm race-bar-transition" style="width: 0%;">
+                <span id="cpuBarLabel" class="whitespace-nowrap drop-shadow"></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Track B: GPU -->
+          <div class="space-y-2">
+            <div class="flex items-center justify-between text-sm">
+              <div class="flex items-center gap-2">
+                <span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold text-xs">TRACK B</span>
+                <span class="font-bold text-white">GPU (NVIDIA Tesla T4)</span>
+                <span id="gpuWinnerTag" class="hidden px-2.5 py-0.5 rounded-full bg-emerald-500 text-slate-950 text-xs font-extrabold">🏆 승자 (더 빠름)</span>
+              </div>
+              <div class="font-mono text-sm sm:text-base font-bold text-emerald-300">
+                <span id="gpuLiveTime">0.000</span> <span class="text-xs font-normal text-slate-400">/ <span id="gpuTargetTime">0.355</span> ms</span>
+              </div>
+            </div>
+
+            <!-- 3단계 파이프라인 진행 막대 -->
+            <div class="w-full h-11 bg-slate-800/90 rounded-xl p-1.5 border border-slate-700/80 relative overflow-hidden flex items-center">
+              <!-- 1단계: Host -> GPU 전송/할당 -->
+              <div id="gpuStage1Bar" class="h-full rounded-l-lg bg-amber-400 flex items-center justify-center text-[11px] font-bold text-slate-950 overflow-hidden race-bar-transition" style="width: 0%;" title="CPU→GPU 데이터 송신 및 메모리 할당"></div>
+              <!-- 2단계: GPU 순수 커널 연산 -->
+              <div id="gpuStage2Bar" class="h-full bg-gradient-to-r from-emerald-500 to-teal-400 flex items-center justify-center text-[11px] font-bold text-slate-950 overflow-hidden race-bar-transition" style="width: 0%;" title="GPU 병렬 행렬 곱셈 연산"></div>
+              <!-- 3단계: GPU -> Host 수신 -->
+              <div id="gpuStage3Bar" class="h-full rounded-r-lg bg-amber-500 flex items-center justify-center text-[11px] font-bold text-slate-950 overflow-hidden race-bar-transition" style="width: 0%;" title="GPU→CPU 결과 데이터 수신"></div>
+            </div>
+
+            <!-- GPU 단계별 상태 배지 -->
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-xs">
+              <div id="stageBadge1" class="px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-between">
+                <span class="text-slate-300">① CPU→GPU 송신·할당</span>
+                <span id="stageText1" class="font-mono font-semibold text-amber-300">포함됨</span>
+              </div>
+              <div id="stageBadge2" class="px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-between">
+                <span class="text-slate-300">② GPU 병렬 연산</span>
+                <span id="stageText2" class="font-mono font-semibold text-emerald-300">0.042 ms</span>
+              </div>
+              <div id="stageBadge3" class="px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-between">
+                <span class="text-slate-300">③ GPU→CPU 결과 수신</span>
+                <span id="stageText3" class="font-mono font-semibold text-amber-300">왕복 합산 0.313 ms</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 하단 결과 요약 및 공통수학1 이론 분석 카드 -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <!-- 동적 해설 카드 -->
+          <div id="verdictCard" class="lg:col-span-7 p-5 rounded-2xl border-2 transition-colors flex flex-col justify-between">
+            <div>
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <span id="verdictPill" class="px-3 py-1 rounded-full text-xs font-extrabold"></span>
+                <span id="speedupBadge" class="font-mono text-sm font-extrabold px-3 py-1 rounded-lg bg-white/80 border border-slate-200"></span>
+              </div>
+              <h3 id="verdictTitle" class="text-lg sm:text-xl font-extrabold text-slate-900 mb-2"></h3>
+              <p id="verdictBody" class="text-sm sm:text-[15px] text-slate-700 leading-relaxed"></p>
+            </div>
+            <div class="mt-4 pt-3 border-t border-slate-200/70 grid grid-cols-3 gap-2 text-center">
+              <div class="bg-white/75 rounded-xl p-2.5">
+                <div class="text-[11px] text-slate-500 font-medium">순수 연산 속도비</div>
+                <div id="metricComputeRatio" class="font-mono text-sm sm:text-base font-extrabold text-emerald-700 mt-0.5">7.11×</div>
+              </div>
+              <div class="bg-white/75 rounded-xl p-2.5">
+                <div class="text-[11px] text-slate-500 font-medium">이동 포함 속도비</div>
+                <div id="metricTransferRatio" class="font-mono text-sm sm:text-base font-extrabold text-amber-700 mt-0.5">0.83×</div>
+              </div>
+              <div class="bg-white/75 rounded-xl p-2.5">
+                <div class="text-[11px] text-slate-500 font-medium">이동·할당 비중</div>
+                <div id="metricOverheadShare" class="font-mono text-sm sm:text-base font-extrabold text-slate-800 mt-0.5">88.2%</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 공통수학1 이론적 연산량 vs 데이터량 카드 -->
+          <div class="lg:col-span-5 p-5 rounded-2xl bg-indigo-50/60 border border-indigo-200/80 flex flex-col justify-between">
+            <div>
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-xs font-bold text-indigo-700 bg-indigo-100 px-2.5 py-1 rounded-lg">공통수학1 행렬 곱셈 정의 분석</span>
+                <span id="mathMatrixLabel" class="font-mono text-xs font-bold text-indigo-900">N = 256</span>
+              </div>
+              <h3 class="text-base sm:text-lg font-bold text-slate-900 mb-3">
+                이론적 연산 횟수(<span class="font-mono">N³</span>) vs 입출력량(<span class="font-mono">3N²</span>)
+              </h3>
+              <dl class="space-y-2 text-xs sm:text-sm">
+                <div class="flex justify-between py-1.5 px-3 rounded-lg bg-white border border-indigo-100">
+                  <dt class="text-slate-600">곱셈 횟수 (<span class="font-mono">N³</span>)</dt>
+                  <dd id="mathMult" class="font-mono font-bold text-slate-900">16,777,216회</dd>
+                </div>
+                <div class="flex justify-between py-1.5 px-3 rounded-lg bg-white border border-indigo-100">
+                  <dt class="text-slate-600">덧셈 횟수 (<span class="font-mono">N²(N-1)</span>)</dt>
+                  <dd id="mathAdd" class="font-mono font-bold text-slate-900">16,711,680회</dd>
+                </div>
+                <div class="flex justify-between py-1.5 px-3 rounded-lg bg-white border border-indigo-100">
+                  <dt class="text-slate-600">입출력 성분 (<span class="font-mono">3N²</span>, FP32)</dt>
+                  <dd id="mathIO" class="font-mono font-bold text-slate-900">196,608개 (768 KiB)</dd>
+                </div>
+                <div class="flex justify-between py-2 px-3 rounded-lg bg-indigo-600 text-white">
+                  <dt class="font-semibold">성분 1개당 연산 수 <span class="font-mono text-indigo-200">(2N-1)/3</span></dt>
+                  <dd id="mathOpsPerElem" class="font-mono font-extrabold">약 170.3회</dd>
+                </div>
+              </dl>
+            </div>
+            <p class="text-[11px] text-indigo-900/80 mt-3 leading-relaxed">
+              * 행렬 크기 <span class="font-mono">N</span>이 커질수록 데이터량(<span class="font-mono">3N²</span>)보다 연산량(<span class="font-mono">2N³-N²</span>)이 훨씬 빠르게 증가해 성분당 연산 밀도가 높아집니다.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 섹션 2: 데이터 시각화 분석 대시보드 (3개 차트) -->
+    <section class="space-y-6">
+      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+        <div>
+          <span class="text-xs font-bold uppercase tracking-wider text-indigo-600">Interactive Data Visualization</span>
+          <h2 class="text-xl sm:text-2xl font-bold text-slate-900 mt-0.5">
+            2. 데이터 시각화 분석: 속도 역전 구간의 이동과 원인
+          </h2>
+        </div>
+        <p class="text-xs sm:text-sm text-slate-500">
+          차트 위의 막대나 점에 마우스를 올리거나 터치하면 정확한 수치를 확인할 수 있습니다.
+        </p>
+      </div>
+
+      <!-- 차트 1 & 차트 2 (2열 배치) -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <!-- 차트 1: 실행 시간 비교 (선형 / 로그 스케일 전환) -->
+        <div class="bg-white rounded-3xl border border-slate-200/80 card-shadow p-5 sm:p-6 flex flex-col justify-between">
+          <div>
+            <div class="flex flex-wrap items-start justify-between gap-3 mb-4">
+              <div>
+                <span class="inline-block px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs font-bold mb-1">Chart 1 · 실행 시간(ms) 비교</span>
+                <h3 class="text-base sm:text-lg font-bold text-slate-900">
+                  CPU vs GPU 순수 연산 vs GPU + 데이터 이동
+                </h3>
+              </div>
+              <!-- 선형/로그 스케일 토글 -->
+              <div class="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200" id="scaleToggle">
+                <button data-scale="log" class="scale-btn px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer">로그 스케일 (Log)</button>
+                <button data-scale="linear" class="scale-btn px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer">선형 스케일 (Linear)</button>
+              </div>
+            </div>
+            <p class="text-xs text-slate-600 mb-3 leading-relaxed" id="chart1Desc">
+              <strong>로그 스케일</strong>에서는 <span class="font-mono">64×64</span>(<span class="font-mono">0.009ms</span>)부터 <span class="font-mono">2048×2048</span>(<span class="font-mono">141.609ms</span>)까지 모든 구간의 역전 관계를 한눈에 비교할 수 있습니다.
+            </p>
+          </div>
+
+          <div class="w-full overflow-hidden">
+            <svg id="chart1Svg" viewBox="0 0 600 340" class="w-full h-auto svg-chart"></svg>
+          </div>
+
+          <div class="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+            <div class="flex flex-wrap items-center gap-3">
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-sm bg-blue-500"></span>CPU 연산</span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-sm bg-emerald-500"></span>GPU 순수 연산</span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-sm bg-amber-400"></span>데이터 이동·할당 추가분</span>
+            </div>
+            <span class="text-[11px] text-slate-400">* 낮을수록 빠름 (단위: ms)</span>
+          </div>
+        </div>
+
+        <!-- 차트 2: 속도비 (CPU ÷ GPU) 및 1.0x 역전 기준선 -->
+        <div class="bg-white rounded-3xl border border-slate-200/80 card-shadow p-5 sm:p-6 flex flex-col justify-between">
+          <div>
+            <div class="mb-4">
+              <span class="inline-block px-2.5 py-0.5 rounded-md bg-rose-50 text-rose-700 text-xs font-bold mb-1">Chart 2 · 속도 역전 구간 분석</span>
+              <h3 class="text-base sm:text-lg font-bold text-slate-900">
+                속도비(<span class="font-mono">CPU 시간 ÷ GPU 시간</span>) 변화와 <span class="text-rose-600">1.0× 역전 기준선</span>
+              </h3>
+            </div>
+            <p class="text-xs text-slate-600 mb-3 leading-relaxed">
+              기준선(<span class="font-mono font-bold text-rose-600">1.0×</span>)을 돌파하는 순간 GPU가 CPU를 추월합니다. 이동 시간 포함 시 역전 구간이 <span class="font-mono font-semibold text-emerald-700">64&lt;N≤256</span>에서 <span class="font-mono font-semibold text-amber-700">256&lt;N≤1024</span>로 이동합니다.
+            </p>
+          </div>
+
+          <div class="w-full overflow-hidden">
+            <svg id="chart2Svg" viewBox="0 0 600 340" class="w-full h-auto svg-chart"></svg>
+          </div>
+
+          <div class="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+            <div class="flex flex-wrap items-center gap-3">
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-0.5 bg-emerald-600 inline-block"></span>① 순수 연산 속도비</span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-0.5 bg-amber-500 inline-block"></span>② 이동 포함 속도비</span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-0.5 border-t-2 border-dashed border-rose-500 inline-block"></span>1.0× 역전선</span>
+            </div>
+            <span class="text-[11px] text-slate-400">* 1.0× 초과 시 GPU 우세</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 차트 3: 데이터 이동·할당 비중(%) 및 성분당 연산 수 증가 차트 (전체 너비) -->
+      <div class="bg-white rounded-3xl border border-slate-200/80 card-shadow p-5 sm:p-7">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4">
+          <div>
+            <span class="inline-block px-2.5 py-0.5 rounded-md bg-amber-50 text-amber-800 text-xs font-bold mb-1">Chart 3 · 수학적 원인 분석 (공통수학1 연계)</span>
+            <h3 class="text-base sm:text-lg font-bold text-slate-900">
+              데이터 이동·할당 오버헤드 비중(<span class="font-mono">%</span>) 감소와 성분당 연산 수(<span class="font-mono">(2N-1)/3</span>) 급증
+            </h3>
+          </div>
+          <div class="text-xs bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-slate-700">
+            <span class="font-bold text-amber-700">N=256</span>에서 이동·할당 비중이 <strong class="font-mono">88.2%</strong>로 정점을 찍은 뒤, 성분당 연산 밀도가 커지며 <strong class="font-mono">58.7%</strong>(<span class="font-bold text-indigo-700">N=2048</span>)까지 하락합니다.
+          </div>
+        </div>
+
+        <div class="w-full overflow-hidden">
+          <svg id="chart3Svg" viewBox="0 0 960 310" class="w-full h-auto svg-chart"></svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- 섹션 3: 검증된 원수치 및 직접 계산 요약표 + 출처 명시 -->
+    <section class="bg-white rounded-3xl border border-slate-200/80 card-shadow overflow-hidden">
+      <div class="p-5 sm:p-7 border-b border-slate-100">
+        <span class="text-xs font-bold uppercase tracking-wider text-indigo-600">Verified Dataset & Direct Calculation</span>
+        <h2 class="text-xl sm:text-2xl font-bold text-slate-900 mt-0.5">
+          3. 자료 ② 원측정값 및 직접 분석 수치 요약표
+        </h2>
+        <p class="text-sm text-slate-600 mt-1">
+          탐구 과제물의 <strong>‘1. 자료’</strong>와 <strong>‘2. 직접 분석’</strong>에 수록된 검증 수치 일람입니다.
+        </p>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse text-xs sm:text-sm">
+          <thead>
+            <tr class="bg-slate-900 text-white">
+              <th class="py-3.5 px-4 font-bold">행렬 크기 (<span class="font-mono">N×N</span>)</th>
+              <th class="py-3.5 px-4 font-bold text-right">CPU 연산<br><span class="text-[11px] font-normal text-slate-300">(1스레드, ms)</span></th>
+              <th class="py-3.5 px-4 font-bold text-right">GPU 순수 연산<br><span class="text-[11px] font-normal text-emerald-300">(GPU compute, ms)</span></th>
+              <th class="py-3.5 px-4 font-bold text-right">GPU + 이동 포함<br><span class="text-[11px] font-normal text-amber-300">(GPU + transfers, ms)</span></th>
+              <th class="py-3.5 px-4 font-bold text-right">이동·할당 시간<br><span class="text-[11px] font-normal text-slate-300">(전체 비중 %)</span></th>
+              <th class="py-3.5 px-4 font-bold text-center">① 순수 연산 속도비<br><span class="text-[11px] font-normal text-slate-300">(원자료 / 반올림 비)</span></th>
+              <th class="py-3.5 px-4 font-bold text-center">② 이동 포함 속도비<br><span class="text-[11px] font-normal text-slate-300">(CPU ÷ GPU)</span></th>
+              <th class="py-3.5 px-4 font-bold">역전 구간 판정</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-200 font-mono">
+            <tr class="hover:bg-slate-50 transition">
+              <td class="py-3.5 px-4 font-bold text-slate-900">64 × 64</td>
+              <td class="py-3.5 px-4 text-right text-blue-700 font-semibold">0.009</td>
+              <td class="py-3.5 px-4 text-right text-emerald-700">0.016</td>
+              <td class="py-3.5 px-4 text-right text-amber-700">0.085</td>
+              <td class="py-3.5 px-4 text-right">0.069 <span class="text-slate-500">(81.2%)</span></td>
+              <td class="py-3.5 px-4 text-center text-blue-700">0.59× <span class="text-slate-400 text-xs">(0.56)</span></td>
+              <td class="py-3.5 px-4 text-center text-blue-700">0.11×</td>
+              <td class="py-3.5 px-4 font-sans text-xs font-semibold text-blue-800 bg-blue-50/60">두 기준 모두 CPU 우세</td>
+            </tr>
+            <tr class="bg-amber-50/40 hover:bg-amber-50/80 transition">
+              <td class="py-3.5 px-4 font-extrabold text-slate-900">256 × 256 ★</td>
+              <td class="py-3.5 px-4 text-right text-blue-700 font-semibold">0.295</td>
+              <td class="py-3.5 px-4 text-right text-emerald-700 font-bold">0.042</td>
+              <td class="py-3.5 px-4 text-right text-amber-700 font-bold">0.355</td>
+              <td class="py-3.5 px-4 text-right font-bold text-amber-800">0.313 <span>(88.2%)</span></td>
+              <td class="py-3.5 px-4 text-center text-emerald-700 font-bold">7.11× <span class="text-slate-400 text-xs font-normal">(7.02)</span></td>
+              <td class="py-3.5 px-4 text-center text-blue-700 font-bold">0.83×</td>
+              <td class="py-3.5 px-4 font-sans text-xs font-extrabold text-amber-900 bg-amber-100/70">① 역전 완료 / ② CPU 우세</td>
+            </tr>
+            <tr class="hover:bg-slate-50 transition">
+              <td class="py-3.5 px-4 font-bold text-slate-900">1024 × 1024</td>
+              <td class="py-3.5 px-4 text-right text-blue-700">16.974</td>
+              <td class="py-3.5 px-4 text-right text-emerald-700 font-semibold">0.835</td>
+              <td class="py-3.5 px-4 text-right text-emerald-700 font-semibold">3.820</td>
+              <td class="py-3.5 px-4 text-right">2.985 <span class="text-slate-500">(78.1%)</span></td>
+              <td class="py-3.5 px-4 text-center text-emerald-700 font-semibold">20.34× <span class="text-slate-400 text-xs font-normal">(20.33)</span></td>
+              <td class="py-3.5 px-4 text-center text-emerald-700 font-bold">4.44×</td>
+              <td class="py-3.5 px-4 font-sans text-xs font-semibold text-emerald-800 bg-emerald-50/60">② 역전 완료 (GPU 우세)</td>
+            </tr>
+            <tr class="hover:bg-slate-50 transition">
+              <td class="py-3.5 px-4 font-bold text-slate-900">2048 × 2048</td>
+              <td class="py-3.5 px-4 text-right text-blue-700">141.609</td>
+              <td class="py-3.5 px-4 text-right text-emerald-700 font-semibold">6.066</td>
+              <td class="py-3.5 px-4 text-right text-emerald-700 font-semibold">14.689</td>
+              <td class="py-3.5 px-4 text-right">8.623 <span class="text-slate-500">(58.7%)</span></td>
+              <td class="py-3.5 px-4 text-center text-emerald-700 font-semibold">23.35× <span class="text-slate-400 text-xs font-normal">(23.34)</span></td>
+              <td class="py-3.5 px-4 text-center text-emerald-700 font-bold">9.64×</td>
+              <td class="py-3.5 px-4 font-sans text-xs font-semibold text-emerald-800 bg-emerald-50/60">두 기준 모두 GPU 압도</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 출처 및 탐구 한계 주석 -->
+      <div class="p-5 sm:p-6 bg-slate-50 border-t border-slate-200/80 text-xs text-slate-600 space-y-2 leading-relaxed">
+        <div class="font-bold text-slate-800">출처 및 해석 시 유의사항 (탐구 한계)</div>
+        <p>
+          • <strong>원자료 출처:</strong> GitHub 오픈소스 벤치마크 리포트 〈Is a GPU Always Faster Than a CPU? (PyTorch matrix multiplication benchmark)〉 (<a href="https://github.com/samnotfounderror/cpu-vs-gpu-performance-benchmark/blob/main/README.md" target="_blank" rel="noopener noreferrer" class="text-indigo-600 underline hover:text-indigo-800 font-mono">samnotfounderror/cpu-vs-gpu-performance-benchmark</a>, Python 3.13.16, PyTorch 2.11.0+cu130, 3회 예열 후 7회 중앙값).
+        </p>
+        <p>
+          • <strong>반올림 표기 주석:</strong> 원자료에 기록된 배율(<span class="font-mono">0.59×, 7.11×, 20.34×, 23.35×</span>)은 반올림 전 원수치로 계산된 값이며, 표에 소수점 셋째 자리로 반올림된 시간(<span class="font-mono">0.009ms ÷ 0.016ms = 0.56</span> 등)으로 직접 나눈 값과 미세한 반올림 차이가 존재합니다.
+        </p>
+        <p>
+          • <strong>일반화 범위:</strong> 본 데이터는 <span class="font-mono">float32</span>(32비트 단정밀도) 및 Google Colab CPU 1스레드 제한 조건에서 측정되었습니다. 멀티스레드 CPU 환경에서는 실제 역전 구간이 <span class="font-mono">256 &lt; N ≤ 1024</span>보다 더 큰 행렬에서 나타날 수 있으며, 배정밀도(<span class="font-mono">FP64</span>) 전환 시에는 GPU의 연산기 비율 한계로 역전 구간이 훨씬 더 뒤로 후퇴합니다(자료 ① 참조).
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <!-- 툴팁 엘리먼트 (차트 호버/터치용) -->
+  <div id="chartTooltip" class="fixed z-50 pointer-events-none hidden bg-slate-900/95 text-white text-xs rounded-xl px-3.5 py-2.5 shadow-xl border border-slate-700 max-w-xs leading-relaxed"></div>
+
+  <script>
+    // =========================================================================
+    // 1. 검증된 벤치마크 데이터셋 (자료 ② 원수치 + 공통수학1 직접 계산치)
+    // =========================================================================
+    const BENCHMARK_DATA = {
+      64: {
+        n: 64,
+        label: '64 × 64',
+        cpuMs: 0.009,
+        gpuComputeMs: 0.016,
+        gpuTransferTotalMs: 0.085,
+        overheadMs: 0.069,
+        overheadPct: 81.2,
+        speedupCompute: 0.59,
+        speedupComputeRounded: 0.56,
+        speedupTransfer: 0.11,
+        multCount: '262,144회',
+        addCount: '258,048회',
+        ioElements: '12,288개 (48 KiB)',
+        opsPerElement: 42.3,
+        explainCompute: '행렬 크기가 64×64로 매우 작아 GPU의 수많은 코어를 활용할 병렬 작업량이 부족하고, 커널 실행 준비·동기화 지연 때문에 CPU(0.009ms)가 GPU 순수 연산(0.016ms)보다 더 빠릅니다.',
+        explainTransfer: '작은 행렬(48 KiB)을 CPU 메모리에서 GPU로 복사하고 결과를 돌려받는 시간(0.069ms)이 전체 GPU 소요 시간(0.085ms)의 81.2%를 차지하여, CPU(0.009ms)가 GPU보다 약 9배 이상 빠릅니다.'
+      },
+      256: {
+        n: 256,
+        label: '256 × 256',
+        cpuMs: 0.295,
+        gpuComputeMs: 0.042,
+        gpuTransferTotalMs: 0.355,
+        overheadMs: 0.313,
+        overheadPct: 88.2,
+        speedupCompute: 7.11,
+        speedupComputeRounded: 7.02,
+        speedupTransfer: 0.83,
+        multCount: '16,777,216회',
+        addCount: '16,711,680회',
+        ioElements: '196,608개 (768 KiB)',
+        opsPerElement: 170.3,
+        explainCompute: '★ 첫 번째 역전 구간(64 < N ≤ 256): 순수 연산만 비교하면 GPU(0.042ms)가 수많은 병렬 코어를 활용해 CPU(0.295ms)를 7.11배 압도하며 역전에 성공합니다.',
+        explainTransfer: '★ 핵심 역전 현상! 순수 연산은 GPU가 7.11배 빠르지만, 데이터 왕복 이동·할당 시간(0.313ms)이 전체 시간(0.355ms)의 88.2%를 차지하면서 총 소요 시간이 CPU(0.295ms)보다 느려집니다(0.83×). 즉, 역전 구간이 256 초과로 밀려납니다!'
+      },
+      1024: {
+        n: 1024,
+        label: '1024 × 1024',
+        cpuMs: 16.974,
+        gpuComputeMs: 0.835,
+        gpuTransferTotalMs: 3.820,
+        overheadMs: 2.985,
+        overheadPct: 78.1,
+        speedupCompute: 20.34,
+        speedupComputeRounded: 20.33,
+        speedupTransfer: 4.44,
+        multCount: '1,073,741,824회',
+        addCount: '1,072,693,248회',
+        ioElements: '3,145,728개 (12 MiB)',
+        opsPerElement: 682.3,
+        explainCompute: '곱셈·덧셈 연산 횟수가 약 21.46억 회로 폭증하면서, GPU 순수 연산(0.835ms)이 1스레드 CPU(16.974ms)보다 20.34배 빠른 압도적 격차를 보입니다.',
+        explainTransfer: '★ 두 번째 역전 구간(256 < N ≤ 1024): 데이터 이동 시간(2.985ms)을 모두 포함하더라도 성분당 연산 밀도(682.3회)가 크게 높아져 GPU 총 시간(3.820ms)이 CPU(16.974ms)를 4.44배 앞서며 최종 추월합니다.'
+      },
+      2048: {
+        n: 2048,
+        label: '2048 × 2048',
+        cpuMs: 141.609,
+        gpuComputeMs: 6.066,
+        gpuTransferTotalMs: 14.689,
+        overheadMs: 8.623,
+        overheadPct: 58.7,
+        speedupCompute: 23.35,
+        speedupComputeRounded: 23.34,
+        speedupTransfer: 9.64,
+        multCount: '8,589,934,592회',
+        addCount: '8,585,740,288회',
+        ioElements: '12,582,912개 (48 MiB)',
+        opsPerElement: 1365.0,
+        explainCompute: '약 171.8억 회의 방대한 연산을 GPU 병렬 구조가 6.066ms 만에 처리해 CPU(141.609ms)보다 23.35배 빠릅니다.',
+        explainTransfer: '성분 1개당 연산 수가 1,365.0회에 달하면서 데이터 이동·할당 오버헤드 비중이 58.7%까지 낮아지고, 이동 시간을 포함해도 GPU(14.689ms)가 CPU(141.609ms)보다 9.64배 빠릅니다.'
+      }
+    };
+
+    const SIZES = [64, 256, 1024, 2048];
+
+    // =========================================================================
+    // 2. 애플리케이션 상태 관리
+    // =========================================================================
+    let state = {
+      selectedSize: 256,
+      mode: 'transfer', // 'compute' | 'transfer'
+      speed: 1,
+      chart1Scale: 'log', // 'log' | 'linear'
+      animFrameId: null,
+      isRunning: false
+    };
+
+    // =========================================================================
+    // 3. 시뮬레이터 UI 업데이트 및 레이스 애니메이션
+    // =========================================================================
+    function updateControlStyles() {
+      // 행렬 크기 버튼 스타일
+      document.querySelectorAll('.size-btn').forEach(btn => {
+        const size = Number(btn.dataset.size);
+        if (size === state.selectedSize) {
+          btn.className = 'size-btn p-2.5 rounded-xl border-2 border-indigo-600 bg-indigo-600 text-white text-center transition cursor-pointer font-semibold text-sm shadow-sm';
+        } else {
+          btn.className = 'size-btn p-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-center transition cursor-pointer font-semibold text-sm';
+        }
+      });
+
+      // 측정 기준 버튼 스타일
+      document.querySelectorAll('.mode-btn').forEach(btn => {
+        const mode = btn.dataset.mode;
+        if (mode === state.mode) {
+          const activeBorder = mode === 'compute' ? 'border-emerald-600 bg-emerald-50 text-emerald-950' : 'border-amber-500 bg-amber-50 text-amber-950';
+          btn.className = `mode-btn p-2.5 rounded-xl border-2 ${activeBorder} text-left transition cursor-pointer shadow-sm`;
+        } else {
+          btn.className = 'mode-btn p-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-left transition cursor-pointer';
+        }
+      });
+
+      // 재생 속도 버튼 스타일
+      document.querySelectorAll('.speed-btn').forEach(btn => {
+        const spd = Number(btn.dataset.speed);
+        if (spd === state.speed) {
+          btn.className = 'speed-btn py-2 px-1 rounded-lg border-2 border-slate-800 bg-slate-800 text-white text-xs font-bold cursor-pointer';
+        } else {
+          btn.className = 'speed-btn py-2 px-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer';
+        }
+      });
+
+      // 차트 1 스케일 토글 버튼 스타일
+      document.querySelectorAll('.scale-btn').forEach(btn => {
+        const sc = btn.dataset.scale;
+        if (sc === state.chart1Scale) {
+          btn.className = 'scale-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-white text-indigo-700 shadow-sm transition cursor-pointer';
+        } else {
+          btn.className = 'scale-btn px-3 py-1.5 rounded-lg text-xs font-bold text-slate-600 hover:text-slate-900 transition cursor-pointer';
+        }
+      });
+    }
+
+    function renderStaticInfoForSelection() {
+      const d = BENCHMARK_DATA[state.selectedSize];
+      const isTransfer = state.mode === 'transfer';
+      const gpuTotal = isTransfer ? d.gpuTransferTotalMs : d.gpuComputeMs;
+      const gpuWins = gpuTotal < d.cpuMs;
+
+      // 상단 트랙 배지
+      document.getElementById('raceHeaderBadge').textContent = `${d.label} (FP32)`;
+      document.getElementById('raceModeSubtitle').textContent = isTransfer
+        ? '측정 기준: ② 데이터 이동·할당 포함 (GPU + transfers)'
+        : '측정 기준: ① 순수 연산만 비교 (GPU compute)';
+
+      document.getElementById('cpuTargetTime').textContent = d.cpuMs.toFixed(3);
+      document.getElementById('gpuTargetTime').textContent = gpuTotal.toFixed(3);
+
+      // 단계별 배지 표시
+      const b1 = document.getElementById('stageBadge1');
+      const b3 = document.getElementById('stageBadge3');
+      if (isTransfer) {
+        b1.className = 'px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-between';
+        b3.className = 'px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-between';
+        document.getElementById('stageText1').textContent = '송신·할당 포함';
+        document.getElementById('stageText1').className = 'font-mono font-semibold text-amber-300';
+        document.getElementById('stageText3').textContent = `왕복 합산 ${d.overheadMs.toFixed(3)} ms (${d.overheadPct}%)`;
+        document.getElementById('stageText3').className = 'font-mono font-semibold text-amber-300';
+      } else {
+        b1.className = 'px-3 py-2 rounded-xl bg-slate-800/50 border border-slate-700/50 opacity-50 flex items-center justify-between';
+        b3.className = 'px-3 py-2 rounded-xl bg-slate-800/50 border border-slate-700/50 opacity-50 flex items-center justify-between';
+        document.getElementById('stageText1').textContent = '제외됨 (0 ms)';
+        document.getElementById('stageText1').className = 'font-mono font-semibold text-slate-400';
+        document.getElementById('stageText3').textContent = '제외됨 (0 ms)';
+        document.getElementById('stageText3').className = 'font-mono font-semibold text-slate-400';
+      }
+      document.getElementById('stageText2').textContent = `${d.gpuComputeMs.toFixed(3)} ms`;
+
+      // 동적 판정 해설 카드 업데이트
+      const verdictCard = document.getElementById('verdictCard');
+      const verdictPill = document.getElementById('verdictPill');
+      const speedupBadge = document.getElementById('speedupBadge');
+      const verdictTitle = document.getElementById('verdictTitle');
+      const verdictBody = document.getElementById('verdictBody');
+
+      if (gpuWins) {
+        verdictCard.className = 'lg:col-span-7 p-5 rounded-2xl border-2 border-emerald-300 bg-emerald-50/70 transition-colors flex flex-col justify-between';
+        verdictPill.className = 'px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-600 text-white';
+        verdictPill.textContent = '결과: GPU 우세 (병렬 가속 성공)';
+        const ratio = isTransfer ? d.speedupTransfer : d.speedupCompute;
+        speedupBadge.textContent = `GPU가 ${ratio.toFixed(2)}× 더 빠름`;
+        speedupBadge.className = 'font-mono text-sm font-extrabold px-3 py-1 rounded-lg bg-white border border-emerald-200 text-emerald-800';
+        verdictTitle.textContent = `${d.label} (${isTransfer ? '이동 포함' : '순수 연산'}) → GPU 승리!`;
+      } else {
+        verdictCard.className = 'lg:col-span-7 p-5 rounded-2xl border-2 border-blue-300 bg-blue-50/70 transition-colors flex flex-col justify-between';
+        verdictPill.className = 'px-3 py-1 rounded-full text-xs font-extrabold bg-blue-600 text-white';
+        verdictPill.textContent = '결과: CPU 우세 (오버헤드 지배)';
+        const ratio = isTransfer ? d.speedupTransfer : d.speedupCompute;
+        speedupBadge.textContent = `속도비 ${ratio.toFixed(2)}× (CPU가 ${(1 / ratio).toFixed(2)}배 빠름)`;
+        speedupBadge.className = 'font-mono text-sm font-extrabold px-3 py-1 rounded-lg bg-white border border-blue-200 text-blue-800';
+        verdictTitle.textContent = `${d.label} (${isTransfer ? '이동 포함' : '순수 연산'}) → CPU 승리!`;
+      }
+      verdictBody.textContent = isTransfer ? d.explainTransfer : d.explainCompute;
+
+      // 하단 3개 지표
+      document.getElementById('metricComputeRatio').textContent = `${d.speedupCompute.toFixed(2)}×`;
+      document.getElementById('metricTransferRatio').textContent = `${d.speedupTransfer.toFixed(2)}×`;
+      document.getElementById('metricOverheadShare').textContent = `${d.overheadPct.toFixed(1)}%`;
+
+      // 공통수학1 이론 계산 카드 업데이트
+      document.getElementById('mathMatrixLabel').textContent = `N = ${d.n}`;
+      document.getElementById('mathMult').textContent = d.multCount;
+      document.getElementById('mathAdd').textContent = d.addCount;
+      document.getElementById('mathIO').textContent = d.ioElements;
+      document.getElementById('mathOpsPerElem').textContent = `약 ${d.opsPerElement.toFixed(1)}회`;
+    }
+
+    function runRaceSimulation(instant = false) {
+      if (state.animFrameId) {
+        cancelAnimationFrame(state.animFrameId);
+        state.animFrameId = null;
+      }
+
+      const d = BENCHMARK_DATA[state.selectedSize];
+      const isTransfer = state.mode === 'transfer';
+      const gpuTotal = isTransfer ? d.gpuTransferTotalMs : d.gpuComputeMs;
+      const maxTime = Math.max(d.cpuMs, gpuTotal);
+
+      // 트랙 최대 폭 비율 계산 (가장 오래 걸리는 쪽이 100%)
+      const cpuMaxPct = (d.cpuMs / maxTime) * 100;
+      const gpuMaxPct = (gpuTotal / maxTime) * 100;
+
+      // GPU 내부 3단계 분할 비율 (왕복 이동 시간을 송신 55%, 수신 45%로 시각적 분리 표기; 합계는 정확한 overheadMs)
+      const h2dMs = isTransfer ? d.overheadMs * 0.55 : 0;
+      const computeMs = d.gpuComputeMs;
+      const d2hMs = isTransfer ? d.overheadMs * 0.45 : 0;
+
+      const cpuWinnerTag = document.getElementById('cpuWinnerTag');
+      const gpuWinnerTag = document.getElementById('gpuWinnerTag');
+      cpuWinnerTag.classList.add('hidden');
+      gpuWinnerTag.classList.add('hidden');
+
+      const baseDurationMs = 1800 / state.speed; // 기본 1.8초 동안 레이스 진행
+      const startTime = performance.now();
+
+      function renderFrame(progress) {
+        // progress: 0 -> 1 (maxTime 기준 진행률)
+        const currentSimMs = progress * maxTime;
+
+        // CPU 진행
+        const cpuElapsed = Math.min(currentSimMs, d.cpuMs);
+        const cpuWidth = (cpuElapsed / maxTime) * 100;
+        document.getElementById('cpuBar').style.width = `${cpuWidth}%`;
+        document.getElementById('cpuLiveTime').textContent = cpuElapsed.toFixed(3);
+        document.getElementById('cpuBarLabel').textContent = cpuWidth > 14 ? `${cpuElapsed.toFixed(3)}ms` : '';
+
+        // GPU 진행
+        const gpuElapsed = Math.min(currentSimMs, gpuTotal);
+        document.getElementById('gpuLiveTime').textContent = gpuElapsed.toFixed(3);
+
+        const s1Elapsed = Math.min(gpuElapsed, h2dMs);
+        const s2Elapsed = Math.max(0, Math.min(gpuElapsed - h2dMs, computeMs));
+        const s3Elapsed = Math.max(0, Math.min(gpuElapsed - h2dMs - computeMs, d2hMs));
+
+        const s1W = (s1Elapsed / maxTime) * 100;
+        const s2W = (s2Elapsed / maxTime) * 100;
+        const s3W = (s3Elapsed / maxTime) * 100;
+
+        const bar1 = document.getElementById('gpuStage1Bar');
+        const bar2 = document.getElementById('gpuStage2Bar');
+        const bar3 = document.getElementById('gpuStage3Bar');
+
+        bar1.style.width = `${s1W}%`;
+        bar2.style.width = `${s2W}%`;
+        bar3.style.width = `${s3W}%`;
+
+        // 라운드 모서리 처리
+        if (!isTransfer) {
+          bar2.className = 'h-full rounded-lg bg-gradient-to-r from-emerald-500 to-teal-400 flex items-center justify-center text-[11px] font-bold text-slate-950 overflow-hidden race-bar-transition';
+        } else {
+          bar2.className = 'h-full bg-gradient-to-r from-emerald-500 to-teal-400 flex items-center justify-center text-[11px] font-bold text-slate-950 overflow-hidden race-bar-transition';
+        }
+
+        bar1.textContent = s1W > 9 ? '송신·할당' : '';
+        bar2.textContent = s2W > 8 ? '연산' : '';
+        bar3.textContent = s3W > 8 ? '수신' : '';
+
+        if (progress >= 1) {
+          if (d.cpuMs < gpuTotal) {
+            cpuWinnerTag.classList.remove('hidden');
+          } else {
+            gpuWinnerTag.classList.remove('hidden');
+          }
+          document.getElementById('btnRunText').textContent = '다시 실행';
+          state.isRunning = false;
+        }
+      }
+
+      if (instant) {
+        renderFrame(1);
+        return;
+      }
+
+      state.isRunning = true;
+      document.getElementById('btnRunText').textContent = '실행 중...';
+
+      function step(now) {
+        const elapsed = now - startTime;
+        const p = Math.min(elapsed / baseDurationMs, 1);
+        renderFrame(p);
+        if (p < 1) {
+          state.animFrameId = requestAnimationFrame(step);
+        }
+      }
+      state.animFrameId = requestAnimationFrame(step);
+    }
+
+    // =========================================================================
+    // 4. SVG 차트 렌더링 및 인터랙티브 툴팁
+    // =========================================================================
+    const tooltipEl = document.getElementById('chartTooltip');
+
+    function showTooltip(evt, html) {
+      tooltipEl.innerHTML = html;
+      tooltipEl.classList.remove('hidden');
+      const pad = 14;
+      let x = evt.clientX + pad;
+      let y = evt.clientY + pad;
+      const rect = tooltipEl.getBoundingClientRect();
+      if (x + rect.width > window.innerWidth - 10) x = evt.clientX - rect.width - pad;
+      if (y + rect.height > window.innerHeight - 10) y = evt.clientY - rect.height - pad;
+      tooltipEl.style.left = `${x}px`;
+      tooltipEl.style.top = `${y}px`;
+    }
+
+    function hideTooltip() {
+      tooltipEl.classList.add('hidden');
+    }
+
+    function createSvgEl(tag, attrs = {}) {
+      const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        el.setAttribute(k, v);
+      }
+      return el;
+    }
+
+    // Chart 1: 실행 시간 비교 (CPU vs GPU Compute vs GPU + Transfers 누적 막대)
+    function renderChart1() {
+      const svg = document.getElementById('chart1Svg');
+      svg.innerHTML = '';
+
+      const W = 600, H = 340;
+      const margin = { top: 24, right: 24, bottom: 48, left: 62 };
+      const plotW = W - margin.left - margin.right;
+      const plotH = H - margin.top - margin.bottom;
+
+      const isLog = state.chart1Scale === 'log';
+      document.getElementById('chart1Desc').innerHTML = isLog
+        ? '<strong>로그 스케일</strong>에서는 <span class="font-mono">64×64</span>(<span class="font-mono">0.009ms</span>)부터 <span class="font-mono">2048×2048</span>(<span class="font-mono">141.609ms</span>)까지 모든 구간의 역전 관계를 한눈에 비교할 수 있습니다.'
+        : '<strong>선형 스케일</strong>에서는 <span class="font-mono">2048×2048</span>에서 CPU(<span class="font-mono">141.609ms</span>)가 GPU(<span class="font-mono">14.689ms</span>)보다 압도적으로 느려지는 실제 시간 격차를 체감할 수 있습니다.';
+
+      // Y축 매핑 함수
+      // Log 범위: 0.005ms ~ 200ms
+      const minLog = Math.log10(0.005);
+      const maxLog = Math.log10(250);
+      function yPos(val) {
+        if (isLog) {
+          const clamped = Math.max(val, 0.005);
+          const ratio = (Math.log10(clamped) - minLog) / (maxLog - minLog);
+          return margin.top + plotH * (1 - ratio);
+        } else {
+          const ratio = Math.min(val / 160, 1);
+          return margin.top + plotH * (1 - ratio);
+        }
+      }
+
+      // 눈금선 그리기
+      const ticks = isLog ? [0.01, 0.1, 1, 10, 100] : [0, 40, 80, 120, 160];
+      ticks.forEach(t => {
+        const y = yPos(t);
+        svg.appendChild(createSvgEl('line', {
+          x1: margin.left, y1: y, x2: W - margin.right, y2: y,
+          stroke: '#e2e8f0', 'stroke-width': 1
+        }));
+        const lbl = createSvgEl('text', {
+          x: margin.left - 8, y: y + 4,
+          'text-anchor': 'end', fill: '#64748b', 'font-size': '11'
+        });
+        lbl.textContent = isLog ? `${t}ms` : `${t}ms`;
+        svg.appendChild(lbl);
+      });
+
+      // X축 & Y축 기본선
+      svg.appendChild(createSvgEl('line', {
+        x1: margin.left, y1: margin.top + plotH, x2: W - margin.right, y2: margin.top + plotH,
+        stroke: '#94a3b8', 'stroke-width': 1.5
+      }));
+
+      const groupW = plotW / SIZES.length;
+      const barW = 34;
+
+      SIZES.forEach((sz, idx) => {
+        const d = BENCHMARK_DATA[sz];
+        const centerX = margin.left + groupW * (idx + 0.5);
+
+        // X축 라벨
+        const xLbl = createSvgEl('text', {
+          x: centerX, y: margin.top + plotH + 22,
+          'text-anchor': 'middle', fill: '#1e293b', 'font-size': '12', 'font-weight': '700'
+        });
+        xLbl.textContent = d.label;
+        svg.appendChild(xLbl);
+
+        // 1) CPU 막대 (왼쪽)
+        const cpuX = centerX - barW - 4;
+        const cpuY = yPos(d.cpuMs);
+        const cpuH = Math.max(margin.top + plotH - cpuY, 2);
+        const cpuRect = createSvgEl('rect', {
+          x: cpuX, y: cpuY, width: barW, height: cpuH, rx: 4,
+          fill: '#3b82f6', class: 'cursor-pointer hover:opacity-85 transition-opacity'
+        });
+        svg.appendChild(cpuRect);
+
+        // CPU 수치 텍스트
+        const cpuValTxt = createSvgEl('text', {
+          x: cpuX + barW / 2, y: cpuY - 5,
+          'text-anchor': 'middle', fill: '#1d4ed8', 'font-size': '10', 'font-weight': '700'
+        });
+        cpuValTxt.textContent = d.cpuMs >= 10 ? d.cpuMs.toFixed(1) : d.cpuMs.toFixed(3);
+        svg.appendChild(cpuValTxt);
+
+        // 2) GPU 막대 (오른쪽: 하단 순수연산 + 상단 이동·할당 누적)
+        const gpuX = centerX + 4;
+        const compY = yPos(d.gpuComputeMs);
+        const compH = Math.max(margin.top + plotH - compY, 2);
+
+        const totY = yPos(d.gpuTransferTotalMs);
+        const totH = Math.max(margin.top + plotH - totY, 2);
+        const overH = Math.max(compY - totY, 0);
+
+        // 상단 이동·할당 영역
+        if (overH > 0) {
+          const overRect = createSvgEl('rect', {
+            x: gpuX, y: totY, width: barW, height: overH + 3, rx: 4,
+            fill: '#fbbf24', class: 'cursor-pointer hover:opacity-85 transition-opacity'
+          });
+          svg.appendChild(overRect);
+        }
+
+        // 하단 순수 연산 영역
+        const compRect = createSvgEl('rect', {
+          x: gpuX, y: compY, width: barW, height: compH, rx: 3,
+          fill: '#10b981', class: 'cursor-pointer hover:opacity-85 transition-opacity'
+        });
+        svg.appendChild(compRect);
+
+        // GPU 전체 수치 텍스트
+        const gpuValTxt = createSvgEl('text', {
+          x: gpuX + barW / 2, y: totY - 5,
+          'text-anchor': 'middle', fill: '#b45309', 'font-size': '10', 'font-weight': '700'
+        });
+        gpuValTxt.textContent = d.gpuTransferTotalMs >= 10 ? d.gpuTransferTotalMs.toFixed(1) : d.gpuTransferTotalMs.toFixed(3);
+        svg.appendChild(gpuValTxt);
+
+        // 투명 호버 오버레이 (그룹 전체 상세 정보)
+        const hitBox = createSvgEl('rect', {
+          x: centerX - groupW * 0.44, y: margin.top, width: groupW * 0.88, height: plotH,
+          fill: 'transparent', class: 'cursor-pointer'
+        });
+        const tipHtml = `
+          <div class="font-bold text-indigo-300 mb-1">${d.label} 실행 시간 상세</div>
+          <div>• CPU (1스레드): <span class="font-mono font-bold text-blue-300">${d.cpuMs.toFixed(3)} ms</span></div>
+          <div>• GPU 순수 연산: <span class="font-mono font-bold text-emerald-300">${d.gpuComputeMs.toFixed(3)} ms</span></div>
+          <div>• 이동·할당 시간: <span class="font-mono font-bold text-amber-300">+${d.overheadMs.toFixed(3)} ms (${d.overheadPct}%)</span></div>
+          <div class="mt-1 pt-1 border-t border-slate-700 font-semibold">GPU 총합: <span class="font-mono text-white">${d.gpuTransferTotalMs.toFixed(3)} ms</span></div>
+        `;
+        hitBox.addEventListener('mousemove', e => showTooltip(e, tipHtml));
+        hitBox.addEventListener('mouseleave', hideTooltip);
+        hitBox.addEventListener('click', () => {
+          state.selectedSize = sz;
+          updateControlStyles();
+          renderStaticInfoForSelection();
+          runRaceSimulation(false);
+        });
+        svg.appendChild(hitBox);
+      });
+    }
+
+    // Chart 2: 속도비 (CPU ÷ GPU) 및 1.0x 역전 기준선
+    function renderChart2() {
+      const svg = document.getElementById('chart2Svg');
+      svg.innerHTML = '';
+
+      const W = 600, H = 340;
+      const margin = { top: 24, right: 32, bottom: 48, left: 56 };
+      const plotW = W - margin.left - margin.right;
+      const plotH = H - margin.top - margin.bottom;
+
+      // Y축 로그 스케일 (0.08× ~ 35×)
+      const minLog = Math.log10(0.08);
+      const maxLog = Math.log10(35);
+      function yPos(val) {
+        const ratio = (Math.log10(val) - minLog) / (maxLog - minLog);
+        return margin.top + plotH * (1 - ratio);
+      }
+
+      const ticks = [0.1, 0.5, 1.0, 5.0, 10.0, 25.0];
+      ticks.forEach(t => {
+        const y = yPos(t);
+        const isOne = t === 1.0;
+        svg.appendChild(createSvgEl('line', {
+          x1: margin.left, y1: y, x2: W - margin.right, y2: y,
+          stroke: isOne ? '#f43f5e' : '#e2e8f0',
+          'stroke-width': isOne ? 2 : 1,
+          'stroke-dasharray': isOne ? '6 4' : 'none'
+        }));
+        const lbl = createSvgEl('text', {
+          x: margin.left - 8, y: y + 4,
+          'text-anchor': 'end',
+          fill: isOne ? '#e11d48' : '#64748b',
+          'font-size': isOne ? '11.5' : '11',
+          'font-weight': isOne ? '800' : '400'
+        });
+        lbl.textContent = `${t.toFixed(t < 1 ? 1 : 0)}×`;
+        svg.appendChild(lbl);
+      });
+
+      // 1.0× 기준선 안내 라벨
+      const oneY = yPos(1.0);
+      const oneTag = createSvgEl('text', {
+        x: W - margin.right - 4, y: oneY - 6,
+        'text-anchor': 'end', fill: '#e11d48', 'font-size': '10.5', 'font-weight': '700'
+      });
+      oneTag.textContent = '▲ GPU 우세 / ▼ CPU 우세 (1.0× 역전선)';
+      svg.appendChild(oneTag);
+
+      // X축 기본선
+      svg.appendChild(createSvgEl('line', {
+        x1: margin.left, y1: margin.top + plotH, x2: W - margin.right, y2: margin.top + plotH,
+        stroke: '#94a3b8', 'stroke-width': 1.5
+      }));
+
+      const stepX = plotW / (SIZES.length - 1);
+      const ptsCompute = [];
+      const ptsTransfer = [];
+
+      SIZES.forEach((sz, idx) => {
+        const d = BENCHMARK_DATA[sz];
+        const x = margin.left + stepX * idx;
+        ptsCompute.push({ x, y: yPos(d.speedupCompute), val: d.speedupCompute, d });
+        ptsTransfer.push({ x, y: yPos(d.speedupTransfer), val: d.speedupTransfer, d });
+
+        // 세로 보조선
+        svg.appendChild(createSvgEl('line', {
+          x1: x, y1: margin.top, x2: x, y2: margin.top + plotH,
+          stroke: '#f1f5f9', 'stroke-width': 1
+        }));
+
+        const xLbl = createSvgEl('text', {
+          x: x, y: margin.top + plotH + 22,
+          'text-anchor': 'middle', fill: '#1e293b', 'font-size': '12', 'font-weight': '700'
+        });
+        xLbl.textContent = d.label;
+        svg.appendChild(xLbl);
+      });
+
+      // 역전 구간 하이라이트 배지 (64~256 사이, 256~1024 사이)
+      const c1X = (ptsCompute[0].x + ptsCompute[1].x) / 2;
+      const c1Box = createSvgEl('rect', {
+        x: c1X - 46, y: oneY - 26, width: 92, height: 18, rx: 9,
+        fill: '#d1fae5', stroke: '#10b981', 'stroke-width': 1
+      });
+      svg.appendChild(c1Box);
+      const c1Txt = createSvgEl('text', {
+        x: c1X, y: oneY - 14, 'text-anchor': 'middle', fill: '#065f46', 'font-size': '9.5', 'font-weight': '800'
+      });
+      c1Txt.textContent = '① 순수연산 역전';
+      svg.appendChild(c1Txt);
+
+      const c2X = (ptsTransfer[1].x + ptsTransfer[2].x) / 2;
+      const c2Box = createSvgEl('rect', {
+        x: c2X - 48, y: oneY + 8, width: 96, height: 18, rx: 9,
+        fill: '#fef3c7', stroke: '#f59e0b', 'stroke-width': 1
+      });
+      svg.appendChild(c2Box);
+      const c2Txt = createSvgEl('text', {
+        x: c2X, y: oneY + 20, 'text-anchor': 'middle', fill: '#92400e', 'font-size': '9.5', 'font-weight': '800'
+      });
+      c2Txt.textContent = '② 이동포함 역전';
+      svg.appendChild(c2Txt);
+
+      // 선 그리기
+      function drawPolyline(pts, color) {
+        const dStr = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
+        svg.appendChild(createSvgEl('path', {
+          d: dStr, fill: 'none', stroke: color, 'stroke-width': 3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'
+        }));
+      }
+      drawPolyline(ptsCompute, '#059669');
+      drawPolyline(ptsTransfer, '#d97706');
+
+      // 데이터 포인트 및 라벨
+      ptsCompute.forEach(p => {
+        const circle = createSvgEl('circle', {
+          cx: p.x, cy: p.y, r: 5.5, fill: '#10b981', stroke: '#ffffff', 'stroke-width': 2, class: 'cursor-pointer'
+        });
+        const lbl = createSvgEl('text', {
+          x: p.x, y: p.y - 10, 'text-anchor': 'middle', fill: '#047857', 'font-size': '10.5', 'font-weight': '800'
+        });
+        lbl.textContent = `${p.val.toFixed(2)}×`;
+        svg.appendChild(lbl);
+        svg.appendChild(circle);
+
+        circle.addEventListener('mousemove', e => {
+          showTooltip(e, `
+            <div class="font-bold text-emerald-300 mb-1">${p.d.label} · ① 순수 연산 속도비</div>
+            <div>속도비(CPU÷GPU): <span class="font-mono font-bold text-white">${p.val.toFixed(2)}×</span> (반올림 비 ${p.d.speedupComputeRounded.toFixed(2)})</div>
+            <div class="text-slate-300 mt-0.5">${p.val > 1 ? 'GPU가 CPU보다 더 빠름' : 'CPU가 GPU보다 더 빠름'}</div>
+          `);
+        });
+        circle.addEventListener('mouseleave', hideTooltip);
+      });
+
+      ptsTransfer.forEach(p => {
+        const circle = createSvgEl('circle', {
+          cx: p.x, cy: p.y, r: 5.5, fill: '#f59e0b', stroke: '#ffffff', 'stroke-width': 2, class: 'cursor-pointer'
+        });
+        const lbl = createSvgEl('text', {
+          x: p.x, y: p.y + 18, 'text-anchor': 'middle', fill: '#b45309', 'font-size': '10.5', 'font-weight': '800'
+        });
+        lbl.textContent = `${p.val.toFixed(2)}×`;
+        svg.appendChild(lbl);
+        svg.appendChild(circle);
+
+        circle.addEventListener('mousemove', e => {
+          showTooltip(e, `
+            <div class="font-bold text-amber-300 mb-1">${p.d.label} · ② 이동 포함 속도비</div>
+            <div>속도비(CPU÷GPU): <span class="font-mono font-bold text-white">${p.val.toFixed(2)}×</span></div>
+            <div class="text-slate-300 mt-0.5">${p.val > 1 ? '이동 포함해도 GPU 우세' : '이동 시간 때문에 CPU 역전 우세'}</div>
+          `);
+        });
+        circle.addEventListener('mouseleave', hideTooltip);
+      });
+    }
+
+    // Chart 3: 데이터 이동·할당 오버헤드 비중(%) & 성분당 연산 수 이중 축 차트
+    function renderChart3() {
+      const svg = document.getElementById('chart3Svg');
+      svg.innerHTML = '';
+
+      const W = 960, H = 310;
+      const margin = { top: 32, right: 75, bottom: 48, left: 65 };
+      const plotW = W - margin.left - margin.right;
+      const plotH = H - margin.top - margin.bottom;
+
+      // 왼쪽 Y축: 이동·할당 비중 (0% ~ 100%)
+      function yPct(pct) {
+        return margin.top + plotH * (1 - pct / 100);
+      }
+
+      // 오른쪽 Y축: 성분당 연산 수 (0 ~ 1500회)
+      function yOps(ops) {
+        return margin.top + plotH * (1 - ops / 1500);
+      }
+
+      [0, 25, 50, 75, 100].forEach(p => {
+        const y = yPct(p);
+        svg.appendChild(createSvgEl('line', {
+          x1: margin.left, y1: y, x2: W - margin.right, y2: y,
+          stroke: '#e2e8f0', 'stroke-width': 1
+        }));
+        const lLbl = createSvgEl('text', {
+          x: margin.left - 10, y: y + 4, 'text-anchor': 'end', fill: '#b45309', 'font-size': '11', 'font-weight': '600'
+        });
+        lLbl.textContent = `${p}%`;
+        svg.appendChild(lLbl);
+      });
+
+      [0, 375, 750, 1125, 1500].forEach(o => {
+        const y = yOps(o);
+        const rLbl = createSvgEl('text', {
+          x: W - margin.right + 10, y: y + 4, 'text-anchor': 'start', fill: '#4338ca', 'font-size': '11', 'font-weight': '600'
+        });
+        rLbl.textContent = `${o}회`;
+        svg.appendChild(rLbl);
+      });
+
+      // 축 제목
+      const leftTitle = createSvgEl('text', {
+        x: margin.left, y: 16, 'text-anchor': 'start', fill: '#b45309', 'font-size': '11.5', 'font-weight': '700'
+      });
+      leftTitle.textContent = '■ 데이터 이동·할당 오버헤드 비중 (%)';
+      svg.appendChild(leftTitle);
+
+      const rightTitle = createSvgEl('text', {
+        x: W - margin.right, y: 16, 'text-anchor': 'end', fill: '#4338ca', 'font-size': '11.5', 'font-weight': '700'
+      });
+      rightTitle.textContent = '● 성분 1개당 연산 수 (2N-1)/3';
+      svg.appendChild(rightTitle);
+
+      svg.appendChild(createSvgEl('line', {
+        x1: margin.left, y1: margin.top + plotH, x2: W - margin.right, y2: margin.top + plotH,
+        stroke: '#94a3b8', 'stroke-width': 1.5
+      }));
+
+      const groupW = plotW / SIZES.length;
+      const barW = 76;
+      const opsPoints = [];
+
+      SIZES.forEach((sz, idx) => {
+        const d = BENCHMARK_DATA[sz];
+        const cx = margin.left + groupW * (idx + 0.5);
+
+        // X축 라벨
+        const xLbl = createSvgEl('text', {
+          x: cx, y: margin.top + plotH + 22, 'text-anchor': 'middle', fill: '#0f172a', 'font-size': '12.5', 'font-weight': '700'
+        });
+        xLbl.textContent = `${d.label} (입출력 ${d.ioElements})`;
+        svg.appendChild(xLbl);
+
+        // 막대: 데이터 이동·할당 비중(%)
+        const by = yPct(d.overheadPct);
+        const bh = margin.top + plotH - by;
+        const rect = createSvgEl('rect', {
+          x: cx - barW / 2, y: by, width: barW, height: bh, rx: 8,
+          fill: sz === 256 ? '#f59e0b' : '#fcd34d',
+          stroke: '#d97706', 'stroke-width': 1.5,
+          class: 'cursor-pointer hover:opacity-90 transition-opacity'
+        });
+        svg.appendChild(rect);
+
+        const pctTxt = createSvgEl('text', {
+          x: cx, y: by + 22, 'text-anchor': 'middle', fill: '#78350f', 'font-size': '12', 'font-weight': '800'
+        });
+        pctTxt.textContent = `${d.overheadPct.toFixed(1)}%`;
+        svg.appendChild(pctTxt);
+
+        const msSubTxt = createSvgEl('text', {
+          x: cx, y: by + 37, 'text-anchor': 'middle', fill: '#92400e', 'font-size': '10', 'font-weight': '600'
+        });
+        msSubTxt.textContent = `(${d.overheadMs.toFixed(3)}ms)`;
+        svg.appendChild(msSubTxt);
+
+        opsPoints.push({ x: cx, y: yOps(d.opsPerElement), d });
+      });
+
+      // 성분당 연산 수 꺾은선
+      const pathD = opsPoints.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
+      svg.appendChild(createSvgEl('path', {
+        d: pathD, fill: 'none', stroke: '#4f46e5', 'stroke-width': 3.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'
+      }));
+
+      opsPoints.forEach(p => {
+        const dot = createSvgEl('circle', {
+          cx: p.x, cy: p.y, r: 6.5, fill: '#4f46e5', stroke: '#ffffff', 'stroke-width': 2.5, class: 'cursor-pointer'
+        });
+        const badgeBg = createSvgEl('rect', {
+          x: p.x - 42, y: p.y - 28, width: 84, height: 19, rx: 6,
+          fill: '#eef2ff', stroke: '#818cf8', 'stroke-width': 1
+        });
+        const valLbl = createSvgEl('text', {
+          x: p.x, y: p.y - 15, 'text-anchor': 'middle', fill: '#3730a3', 'font-size': '11', 'font-weight': '800'
+        });
+        valLbl.textContent = `${p.d.opsPerElement.toFixed(1)}회/성분`;
+
+        svg.appendChild(badgeBg);
+        svg.appendChild(valLbl);
+        svg.appendChild(dot);
+
+        dot.addEventListener('mousemove', e => {
+          showTooltip(e, `
+            <div class="font-bold text-indigo-300 mb-1">${p.d.label} 수학적 연산 밀도</div>
+            <div>• 이동·할당 비중: <span class="font-mono font-bold text-amber-300">${p.d.overheadPct}%</span> (${p.d.overheadMs}ms / ${p.d.gpuTransferTotalMs}ms)</div>
+            <div>• 성분 1개당 연산: <span class="font-mono font-bold text-white">약 ${p.d.opsPerElement.toFixed(1)}회</span></div>
+            <div class="text-slate-300 mt-1">연산 밀도가 높을수록 데이터 이동 지연이 상쇄됩니다.</div>
+          `);
+        });
+        dot.addEventListener('mouseleave', hideTooltip);
+      });
+    }
+
+    // =========================================================================
+    // 5. 이벤트 바인딩 및 초기화
+    // =========================================================================
+    document.querySelectorAll('.size-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.selectedSize = Number(btn.dataset.size);
+        updateControlStyles();
+        renderStaticInfoForSelection();
+        runRaceSimulation(false);
+      });
+    });
+
+    document.querySelectorAll('.mode-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.mode = btn.dataset.mode;
+        updateControlStyles();
+        renderStaticInfoForSelection();
+        runRaceSimulation(false);
+      });
+    });
+
+    document.querySelectorAll('.speed-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.speed = Number(btn.dataset.speed);
+        updateControlStyles();
+      });
+    });
+
+    document.getElementById('btnRunRace').addEventListener('click', () => {
+      runRaceSimulation(false);
+    });
+
+    document.querySelectorAll('.scale-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.chart1Scale = btn.dataset.scale;
+        updateControlStyles();
+        renderChart1();
+      });
+    });
+
+    window.addEventListener('DOMContentLoaded', () => {
+      updateControlStyles();
+      renderStaticInfoForSelection();
+      renderChart1();
+      renderChart2();
+      renderChart3();
+      // 초기 화면에서는 256×256 이동 포함 결과를 즉시 보여준 뒤 사용자가 버튼으로 재실행 가능하게 설정
+      runRaceSimulation(true);
+    });
+  </script>
+</body>
+</html>
